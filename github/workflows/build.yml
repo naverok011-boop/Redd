@@ -96,4 +96,3 @@ jobs:
         with:
           name: app-debug
           path: app-debug.apk
-
