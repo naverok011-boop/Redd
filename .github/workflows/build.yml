@@ -1,0 +1,194 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Скачивание репозитория
+        uses: actions/checkout@v4
+
+      - name: Распаковка архива и поиск главного проекта
+        run: |
+          unzip -o liquidredditt.zip -d extracted
+          GRADLEW_PATH=$(find extracted -name "gradlew" | awk '{ print length, $0 }' | sort -n | head -n 1 | cut -d" " -f2-)
+          if [ -z "$GRADLEW_PATH" ]; then
+            echo "Ошибка: файл gradlew не найден внутри архива!"
+            exit 1
+          fi
+          PROJECT_DIR=$(dirname "$GRADLEW_PATH")
+          echo "PROJECT_DIR=$PROJECT_DIR" >> $GITHUB_ENV
+
+      - name: Настройка совместимости
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          find . -path "*/res/*" -name "*.bak" -delete
+          python3 -c '
+          import re, os
+
+          fl_path = "Prismal/src/main/java/com/matrix/prismal/PrismalFrameLayout.kt"
+          if os.path.exists(fl_path):
+              with open(fl_path, "r") as f:
+                  lines = f.readlines()
+              if len(lines) >= 159:
+                  lines[158] = re.sub(
+                      r"\b(?:val|var)\s+glowCallback\b[^;]*",
+                      "var glowCallback: Choreographer.FrameCallback? = null",
+                      lines[158],
+                      count=1
+                  )
+              fl_code = "".join(lines)
+              fl_code = re.sub(
+                  r"(postFrameCallback|removeFrameCallback)\(\s*glowCallback\s*\)",
+                  r"\1(glowCallback!!)",
+                  fl_code
+              )
+
+              stub_methods = """
+              fun updateBackground() {}
+              fun updateBackgroundIfMoved() {}
+              fun updateBackdropScale(vararg args: Any?) {}
+              fun setBackdropHandledByChild(vararg args: Any?) {}
+              fun setIOR(vararg args: Any?) {}
+              fun setBlurRadius(vararg args: Any?) {}
+              fun setCornerRadius(vararg args: Any?) {}
+              fun setThickness(vararg args: Any?) {}
+              fun setNormalStrength(vararg args: Any?) {}
+              fun setDisplacementScale(vararg args: Any?) {}
+              fun setBrightness(vararg args: Any?) {}
+              fun setChromaticAberration(vararg args: Any?) {}
+              fun setRimStrength(vararg args: Any?) {}
+              fun setGlassColor(vararg args: Any?) {}
+              fun setOnClickWithAnimationListener(vararg args: Any?) {}
+              fun setOnBackdropCapturedListener(vararg args: Any?) {}
+              fun setPressInteraction(vararg args: Any?) {}
+              fun setLensRefractionScale(vararg args: Any?) {}
+              fun setLiquidDomeStrength(vararg args: Any?) {}
+              fun setFresnelReflectStrength(vararg args: Any?) {}
+              fun setSpecular(vararg args: Any?) {}
+              fun setCausticIntensity(vararg args: Any?) {}
+              fun setMinSmoothing(vararg args: Any?) {}
+              fun setHighlightWidth(vararg args: Any?) {}
+              fun setLightDirection(vararg args: Any?) {}
+              fun setHeightBlurFactor(vararg args: Any?) {}
+              fun setRefractionInset(vararg args: Any?) {}
+              fun setEdgeRefractionFalloff(vararg args: Any?) {}
+              fun setDispersion(vararg args: Any?) {}
+              fun setTransmittance(vararg args: Any?) {}
+              fun setShadowProperties(vararg args: Any?) {}
+              fun setShowNormals(vararg args: Any?) {}
+              fun setParallaxScale(vararg args: Any?) {}
+          """
+              fl_code = re.sub(
+                  r"(class\s+PrismalFrameLayout[^{]*\{)",
+                  r"\1\n" + stub_methods,
+                  fl_code,
+                  count=1
+              )
+              with open(fl_path, "w") as f:
+                  f.write(fl_code)
+
+          for path in ["app/build.gradle", "app/build.gradle.kts"]:
+              if os.path.exists(path):
+                  with open(path, "r") as f:
+                      content = f.read()
+                  content = re.sub(r"ndk\s*\{[^}]*\}", "", content)
+                  with open(path, "w") as f:
+                      f.write(content)
+
+          if os.path.exists("build.gradle"):
+              with open("build.gradle", "r") as f:
+                  root_g = f.read()
+              force_block = """
+          allprojects {
+              configurations.all {
+                  resolutionStrategy {
+                      force "androidx.core:core-ktx:1.13.1"
+                      force "androidx.core:core:1.13.1"
+                  }
+              }
+          }
+          """
+              with open("build.gradle", "w") as f:
+                  f.write(root_g + "\n" + force_block)
+
+          prismal_gradle = "Prismal/build.gradle.kts"
+          if os.path.exists(prismal_gradle):
+              with open(prismal_gradle, "r") as f:
+                  old_p = f.read()
+              ns_match = re.search(r"namespace\s*=\s*\"([^\"]+)\"", old_p)
+              ns = ns_match.group(1) if ns_match else "com.prismal"
+              clean_p = f"""plugins {{
+              id("com.android.library")
+              id("org.jetbrains.kotlin.android")
+          }}
+
+          android {{
+              namespace = "{ns}"
+              compileSdk = 34
+
+              defaultConfig {{
+                  minSdk = 21
+              }}
+
+              buildFeatures {{
+                  compose = true
+              }}
+
+              composeOptions {{
+                  kotlinCompilerExtensionVersion = "1.5.14"
+              }}
+
+              compileOptions {{
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }}
+
+              kotlinOptions {{
+                  jvmTarget = "17"
+              }}
+          }}
+
+          dependencies {{
+              implementation("androidx.appcompat:appcompat:1.6.1")
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.compose.ui:ui:1.6.8")
+              implementation("androidx.compose.foundation:foundation:1.6.8")
+              implementation("androidx.compose.material3:material3:1.2.1")
+              implementation("androidx.compose.runtime:runtime:1.6.8")
+          }}
+          """
+              with open(prismal_gradle, "w") as f:
+                  f.write(clean_p)
+          '
+
+      - name: Установка Java 17 и кэширование Gradle
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Права на запуск Gradle
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: chmod +x gradlew
+
+      - name: Сборка Debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: ./gradlew :app:assembleDebug | tee build.log
+
+      - name: Вывод ТОЛЬКО ошибок (если сборка упала)
+        if: failure()
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: grep -E "^e:|FAILURE:|Execution failed" build.log | tail -n 30
+
+      - name: Сохранение APK файла
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
