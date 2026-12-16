@@ -186,9 +186,14 @@ jobs:
         if: failure()
         working-directory: ${{ env.PROJECT_DIR }}
         run: grep -E "^e:|FAILURE:|Execution failed" build.log | tail -n 30
+      - name: Копирование готового APK в корень
+        run: |
+          find extracted -name "*.apk" -exec cp {} ./app-debug.apk \;
+          ls -lh app-debug.apk
 
       - name: Сохранение APK файла
         uses: actions/upload-artifact@v4
         with:
           name: app-debug
-          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/**/*.apk
+          path: app-debug.apk
+
