@@ -180,15 +180,23 @@ jobs:
 
       - name: Сборка Debug APK
         working-directory: ${{ env.PROJECT_DIR }}
-        run: ./gradlew :app:assembleDebug | tee build.log
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug 2>&1 | tee build.log
 
       - name: Вывод ТОЛЬКО ошибок (если сборка упала)
         if: failure()
         working-directory: ${{ env.PROJECT_DIR }}
-        run: grep -E "^e:|FAILURE:|Execution failed" build.log | tail -n 30
+        run: grep -E "^e:|FAILURE:|Execution failed|What went wrong" -A 5 build.log | tail -n 40
+
       - name: Копирование готового APK в корень
         run: |
-          find extracted -name "*.apk" -exec cp {} ./app-debug.apk \;
+          APK_PATH=$(find "${{ env.PROJECT_DIR }}/app/build/outputs/apk" -type f -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "APK не найден! Проверьте build.log выше."
+            exit 1
+          fi
+          cp "$APK_PATH" ./app-debug.apk
           ls -lh app-debug.apk
 
       - name: Сохранение APK файла
@@ -196,4 +204,3 @@ jobs:
         with:
           name: app-debug
           path: app-debug.apk
-
