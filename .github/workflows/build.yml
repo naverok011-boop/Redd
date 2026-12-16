@@ -1,0 +1,5 @@
+      - name: Поиск правок стекла в архиве
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          echo "=== Файлы с упоминанием Prismal или Liquid ==="
+          grep -rnE "Prismal|prismal|Liquid|liquid" app/src/main/java/ml/ app/src/main/res/ | head -n 50 || echo "Ничего не найдено!"
