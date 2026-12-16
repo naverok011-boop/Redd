@@ -1,0 +1,125 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Скачивание репозитория
+        uses: actions/checkout@v4
+
+      - name: Распаковка архива и поиск главного проекта
+        run: |
+          unzip -o liquidredditt.zip -d extracted
+          GRADLEW_PATH=$(find extracted -name "gradlew" | awk '{ print length, $0 }' | sort -n | head -n 1 | cut -d" " -f2-)
+          [ -z "$GRADLEW_PATH" ] && exit 1
+          echo "PROJECT_DIR=$(dirname "$GRADLEW_PATH")" >> $GITHUB_ENV
+
+      - name: Объединение Prismal в app и настройка Gradle
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          find . -path "*/res/*" -name "*.bak" -delete
+          python3 - << 'EOF'
+          import re, os, glob, shutil
+
+          fl = "Prismal/src/main/java/com/matrix/prismal/PrismalFrameLayout.kt"
+          if os.path.exists(fl):
+              c = open(fl).read()
+              methods = ["updateBackground","updateBackgroundIfMoved","updateBackdropScale","setBackdropHandledByChild","setIOR","setBlurRadius","setCornerRadius","setThickness","setNormalStrength","setDisplacementScale","setBrightness","setChromaticAberration","setRimStrength","setGlassColor","clearPressInteraction","setClickAnimationExpandDp","setGlowEnabled","setLensRefractionScale","setLiquidDomeStrength","setFresnelReflectStrength","setSpecular","setCausticIntensity","setMinSmoothing","setHighlightWidth","setLightDirection","setHeightBlurFactor","setRefractionInset","setEdgeRefractionFalloff","setDispersion","setTransmittance","setShowNormals","setParallaxScale"]
+              ext = "\n".join([f"fun android.view.View.{m}(a: Any? = null, b: Any? = null, c: Any? = null, d: Any? = null, e: Any? = null, f: Any? = null) {{}}" for m in methods])
+              ext += "\nfun android.view.View.setOnClickWithAnimationListener(l: (() -> Unit)? = null) {}\nfun android.view.View.setOnBackdropCapturedListener(l: (() -> Unit)? = null) {}\nfun android.view.View.setShadowProperties(a: Number = 0f, b: Number = 0f, c: Number = 0f, d: Number = 0f, e: Number = 0f, f: Number = 0f) {}\nfun android.view.View.setPressInteraction(progress: Float = 0f, dragOffsetX: Float = 0f, dragOffsetY: Float = 0f, highlightX: Float = 0f, highlightY: Float = 0f, applyTransform: Boolean = false, backdropPinch: Float = 0f, glowStrength: Float = 0f) {}\n"
+              open(fl, "w").write(c + "\n" + ext)
+
+          for p in glob.glob("Prismal/src/main/java/com/matrix/prismal/**/*.kt", recursive=True):
+              s = open(p).read()
+              s = s.replace("import com.matrix.prismal.R", "import ml.docilealligator.infinityforreddit.R")
+              if "import ml.docilealligator.infinityforreddit.R" not in s:
+                  s = re.sub(r"(package\s+[^\n]+)", r"\1\nimport ml.docilealligator.infinityforreddit.R", s, 1)
+              if "package com.matrix.prismal." in s and "import com.matrix.prismal.*" not in s:
+                  s = re.sub(r"(package\s+com\.matrix\.prismal\.[^\n]+)", r"\1\nimport com.matrix.prismal.*", s, 1)
+              open(p, "w").write(s)
+
+          if os.path.isdir("Prismal/src/main/java"):
+              shutil.copytree("Prismal/src/main/java", "app/src/main/java", dirs_exist_ok=True)
+          if os.path.isdir("Prismal/src/main/res"):
+              shutil.copytree("Prismal/src/main/res", "app/src/main/res", dirs_exist_ok=True)
+
+          if os.path.isdir("Prismal"):
+              shutil.rmtree("Prismal")
+
+          open("settings.gradle", "w").write('''pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.PREFER_SETTINGS)
+              repositories {
+                  google()
+                  mavenCentral()
+                  maven { url 'https://jitpack.io' }
+              }
+          }
+          include ':app'
+          ''')
+
+          open("build.gradle", "w").write('''plugins {
+              id 'com.android.application' version '8.9.1' apply false
+              id 'com.android.library' version '8.9.1' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
+              id 'org.jetbrains.kotlin.kapt' version '2.0.21' apply false
+              id 'org.jetbrains.kotlin.plugin.compose' version '2.0.21' apply false
+          }
+          ''')
+
+          for f in ["app/build.gradle", "app/build.gradle.kts"]:
+              if os.path.exists(f):
+                  s = open(f).read()
+                  s = re.sub(r"ndk\s*\{[^}]*\}", "", s)
+                  s = re.sub(r"\b(?:implementation|api)\s*\(?\s*project\s*\(\s*['\"]:Prismal['\"]\s*\)\s*\)?", "", s)
+                  if "plugin.compose" not in s:
+                      s = re.sub(r"(plugins\s*\{)", r"\1\n    id 'org.jetbrains.kotlin.plugin.compose'", s, 1)
+                  open(f, "w").write(s)
+          EOF
+
+      - name: Установка Java 17 и кэширование Gradle
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Права на запуск Gradle
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: chmod +x gradlew
+
+      - name: Сборка Debug APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          set -o pipefail
+          (./gradlew :app:assembleDebug || ./gradlew :app:assembleDebug --refresh-dependencies) 2>&1 | tee build.log
+
+      - name: Вывод ТОЛЬКО ошибок (если сборка упала)
+        if: failure()
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: grep -E "^e:|FAILURE:|Execution failed|What went wrong|error:" -A 5 build.log | tail -n 40
+
+      - name: Копирование готового APK в корень
+        run: |
+          APK_PATH=$(find "${{ env.PROJECT_DIR }}/app/build/outputs/apk" -type f -name "*.apk" | head -n 1)
+          [ -z "$APK_PATH" ] && exit 1
+          cp "$APK_PATH" ./app-debug.apk
+
+      - name: Сохранение APK файла
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug
+          path: app-debug.apk
+
